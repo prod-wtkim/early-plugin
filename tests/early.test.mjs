@@ -507,14 +507,21 @@ test('스킬마다 든 early.mjs · reference.md 는 같은 파일이다', async
   }
 });
 
-test('판 번호는 네 곳이 같다', async () => {
+test('판 번호는 다섯 곳이 같다', async () => {
   const src = await readFile(SCRIPT, 'utf8');
   const inScript = src.match(/const VERSION = '([^']+)'/)[1];
   const read = async (...path) => JSON.parse(await readFile(join(ROOT, ...path), 'utf8'));
   const plugin = (await read('.claude-plugin', 'plugin.json')).version;
   const market = (await read('.claude-plugin', 'marketplace.json')).plugins[0].version;
   const pkg = (await read('package.json')).version;
-  assert.deepEqual([plugin, market, pkg], [inScript, inScript, inScript]);
+  const codex = (await read('.codex-plugin', 'plugin.json')).version;
+  assert.deepEqual([plugin, market, pkg, codex], [inScript, inScript, inScript, inScript]);
+  // 두 도구의 매니페스트가 같은 이름을 쓴다 — 설치 명령(early@early-polls)이 같게
+  assert.equal((await read('.codex-plugin', 'plugin.json')).name, (await read('.claude-plugin', 'plugin.json')).name);
+  assert.equal(
+    (await read('.agents', 'plugins', 'marketplace.json')).name,
+    (await read('.claude-plugin', 'marketplace.json')).name,
+  );
 });
 
 test('스크립트에 열기·크레딧·답 경로가 없다', async () => {

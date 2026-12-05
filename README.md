@@ -18,6 +18,15 @@
 
 Node 18 이상이 필요해요(`node --version`).
 
+## 설치 — Codex
+
+```
+codex plugin marketplace add OWNER/early-plugin
+codex plugin add early@early-polls
+```
+
+설치한 뒤 "early에 올려줘"(알아서) 또는 "early에 같이 올리자"(이야기하며)라고 말하면 돼요.
+
 ## 쓰기
 
 서비스의 저장소에서 `/early:auto`(또는 `/early:step`)를 실행해요.
@@ -52,7 +61,7 @@ Node 18 이상이 필요해요(`node --version`).
 
 ## 다른 도구
 
-스킬은 `SKILL.md` 형식이라 이 형식을 읽는 도구(Codex 등)에서도 쓸 수 있게 준비하고 있어요.
+스킬은 `SKILL.md` 형식이에요. 이 형식을 읽는 다른 도구에서는 `skills/auto`·`skills/step` 폴더를 그대로 쓸 수 있어요(폴더마다 스크립트가 함께 들어 있어요).
 
 ## 개발
 

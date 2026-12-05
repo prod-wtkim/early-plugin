@@ -1,0 +1,24 @@
+{
+  "name": "early",
+  "version": "0.1.0",
+  "description": "만든 서비스를 early(early.polls.co.kr)에 올리고, 먼저 써 볼 사람들에게 맡길 미션을 만들어요.",
+  "author": {
+    "name": "early",
+    "url": "https://early.polls.co.kr"
+  },
+  "homepage": "https://early.polls.co.kr",
+  "license": "MIT",
+  "keywords": ["early", "launch", "feedback", "user-testing", "survey"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "early",
+    "shortDescription": "만든 서비스를 early에 올리기",
+    "longDescription": "저장소를 읽어 서비스 정보·스크린샷·질문을 만들고 early에 '쓰는 중' 미션으로 올려요. 미션을 여는 것과 크레딧은 early 웹에서 직접 해요.",
+    "developerName": "early",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write"],
+    "websiteURL": "https://early.polls.co.kr",
+    "privacyPolicyURL": "https://early.polls.co.kr/privacy",
+    "termsOfServiceURL": "https://early.polls.co.kr/terms"
+  }
+}
