@@ -53,9 +53,9 @@ async function handle(req, res) {
     return reply(res, 201, {
       device_code: 'device-secret-code',
       user_code: 'ABCD-EFGH',
-      verify_url: `${base}/connect?code=ABCD-EFGH`,
+      verify_url: state.verifyUrl ?? `${base}/connect?code=ABCD-EFGH`,
       expires_in: 600,
-      interval: 0,
+      interval: state.interval,
     });
   }
   if (p === 'POST /api/connect/v1/links/token') {
@@ -67,7 +67,8 @@ async function handle(req, res) {
     return reply(res, 200, { status: 'approved', token: TOKEN });
   }
   if (!req.url.startsWith('/api/connect/v1/')) return reply(res, 404, { detail: 'Not Found' });
-  if (state.html) return reply(res, 403, '<html>Just a moment...</html>');
+  if (state.html) return reply(res, state.html, '<html>Just a moment...</html>');
+  if (state.redirect) return reply(res, 302, '', { location: 'https://elsewhere.example.com/steal' });
   if (!authed) return reply(res, 401, { detail: 'not_authenticated' });
 
   if (p === 'GET /api/connect/v1/me') return reply(res, 200, { credits: 1000, projects: { count: 0, max: 20 } });
@@ -79,6 +80,12 @@ async function handle(req, res) {
   if (p === 'PATCH /api/connect/v1/projects/7') return reply(res, 200, { id: 7, web_url: `${base}/projects/7` });
   if (p === 'GET /api/connect/v1/projects/7/studies') return reply(res, 200, []);
   if (p === 'POST /api/connect/v1/projects/7/studies') {
+    if (state.echo) {
+      // FastAPI 의 기본 422 — 받은 본문을 input 으로 되돌려 준다
+      return reply(res, 422, {
+        detail: [{ type: 'missing', loc: ['body', 'minutes'], msg: 'Field required', input: JSON.parse(raw.toString()) }],
+      });
+    }
     return reply(res, 201, { id: 3, status: 'draft', hold_amount: 300, web_url: `${base}/studies/3` });
   }
   if (p === 'GET /api/connect/v1/studies/3') return reply(res, 200, { id: 3, status: 'draft' });
@@ -136,7 +143,10 @@ after(() => server.close());
 
 beforeEach(async () => {
   seen = [];
-  state = { polls: 0, approveAfter: 1, expired: false, html: false, projectError: null, linkStatus: 0, linkDetail: '' };
+  state = {
+    polls: 0, approveAfter: 1, expired: false, html: 0, redirect: false, echo: false, projectError: null,
+    linkStatus: 0, linkDetail: '', verifyUrl: null, interval: 1,
+  };
   dir = join(await mkdtemp(join(tmpdir(), 'early-cfg-')), 'early');
   work = await mkdtemp(join(tmpdir(), 'early-work-'));
 });
@@ -155,6 +165,17 @@ test('login 은 링크와 코드를 보여 주고, device_code 는 출력하지 
   assert.deepEqual(sent, { tool_name: 'Claude Code' });
 });
 
+test('다른 사이트의 승인 링크는 보여 주지 않는다 — 남의 연결을 승인하게 하는 속임수', async () => {
+  for (const url of ['https://early.polls.co.kr/connect?code=EVIL-CODE', `${base}/login?next=/connect`, 'javascript:alert(1)']) {
+    state.verifyUrl = url;
+    const r = await run(['login']);
+    assert.equal(r.code, 1, url);
+    assert.equal(r.json.error, 'verify_url_invalid');
+    assert.ok(!r.stdout.includes('EVIL-CODE'));
+    assert.equal((await run(['login', '--wait'])).json.error, 'no_pending_login'); // 기다릴 것도 남기지 않는다
+  }
+});
+
 test('login --wait 은 승인되면 토큰을 파일에만 둔다 — 출력에 없고, 파일은 나만 읽는다', async () => {
   state.approveAfter = 3;
   await run(['login']);
@@ -167,6 +188,8 @@ test('login --wait 은 승인되면 토큰을 파일에만 둔다 — 출력에 
     assert.equal((await stat(join(dir, 'credentials.json'))).mode & 0o777, 0o600);
     assert.equal((await stat(dir)).mode & 0o777, 0o700);
   }
+  // 누가 이 폴더를 저장소 안에 두더라도 커밋되지 않게
+  assert.equal((await readFile(join(dir, '.gitignore'), 'utf8')).trim(), '*');
   assert.equal(state.polls, 3);
 });
 
@@ -272,11 +295,34 @@ test('토큰은 주소별로 따로 둔다 — 다른 주소의 토큰을 보내
 
 test('JSON 이 아닌 답(막는 화면 등)은 unexpected_response', async () => {
   await saveToken();
-  state.html = true;
+  state.html = 502;
   const r = await run(['me']);
   assert.equal(r.code, 1);
   assert.equal(r.json.error, 'unexpected_response');
-  assert.equal(r.json.status, 403);
+  assert.equal(r.json.status, 502);
+  assert.ok(!r.stdout.includes('Just a moment')); // 받은 내용은 싣지 않는다
+});
+
+test('JSON 이 아닌 403·413·429 는 까닭을 가려 알린다', async () => {
+  await saveToken();
+  for (const [status, error] of [[403, 'blocked'], [413, 'too_large'], [429, 'rate_limited']]) {
+    state.html = status;
+    assert.equal((await run(['me'])).json.error, error);
+  }
+});
+
+test('다른 곳으로 넘기는 답은 따라가지 않는다 — 토큰이 따라 나가지 않게', async () => {
+  await saveToken();
+  state.redirect = true;
+  const r = await run(['me']);
+  assert.equal(r.json.error, 'redirect_refused');
+  assert.equal(seen.length, 1);
+});
+
+test('없는 것(404)은 not_found', async () => {
+  await saveToken();
+  const r = await run(['study', '--id', '999']);
+  assert.deepEqual([r.json.error, r.json.status], ['not_found', 404]);
 });
 
 test('https 가 아닌 주소는 내 컴퓨터일 때만 받는다 — 토큰이 평문으로 나가지 않게', async () => {
@@ -360,6 +406,31 @@ test('create-study 는 파일의 JSON 을 그대로 보낸다', async () => {
   assert.match(seen.at(-1).type, /^application\/json/);
 });
 
+test('서버가 받은 본문을 오류에 되돌려 줘도(422 input) 출력에 싣지 않는다', async () => {
+  await saveToken();
+  state.echo = true;
+  const f = join(work, 'study.json');
+  await writeFile(f, JSON.stringify({ task_text: 'SECRET-IN-BODY', questions: [] }));
+  const r = await run(['create-study', '--project', '7', '--file', f]);
+  assert.equal(r.code, 1);
+  assert.equal(r.json.error, 'invalid_request');
+  assert.deepEqual(r.json.detail, [{ loc: ['body', 'minutes'], type: 'missing', msg: 'Field required' }]);
+  assert.ok(!r.stdout.includes('SECRET-IN-BODY'));
+});
+
+test('미션 파일이 아닌 JSON(토큰 파일·키 파일 등)은 보내지 않는다', async () => {
+  await saveToken();
+  const key = join(work, 'service-account.json');
+  await writeFile(key, JSON.stringify({ private_key: 'SECRET-KEY', client_email: 'x@example.com' }));
+  for (const f of [join(dir, 'credentials.json'), key]) {
+    const r = await run(['create-study', '--project', '7', '--file', f]);
+    assert.equal(r.code, 1);
+    assert.equal(r.json.error, 'study_file_invalid', f);
+    assert.ok(!r.stdout.includes(TOKEN) && !r.stdout.includes('SECRET-KEY'));
+  }
+  assert.equal(seen.length, 0);
+});
+
 test('update-study 는 PUT 으로 통째로 바꾼다', async () => {
   await saveToken();
   const f = join(work, 'study.json');
@@ -391,6 +462,34 @@ test('studies · study 읽기', async () => {
   assert.equal((await run(['study', '--id', '3'])).json.data.id, 3);
 });
 
+test('--이름=값 꼴도 받는다', async () => {
+  await saveToken();
+  const r = await run(['update-project', '--id=7', '--tagline=새 소개']);
+  assert.equal(r.code, 0, r.stdout);
+  assert.ok(seen.at(-1).raw.toString('utf8').includes('새 소개'));
+});
+
+test('모르는 옵션·겹친 옵션은 서버를 부르기 전에 거절한다', async () => {
+  await saveToken();
+  for (const args of [
+    ['update-project', '--id', '7', '--tagine', 'x'],
+    ['update-project', '--id', '7', '--name', 'a', '--name', 'b'],
+    ['me', '--id', '7'],
+    ['update-project', '--id', '7'], // 바꿀 것이 없다
+  ]) {
+    const r = await run(args);
+    assert.equal(r.code, 1, args.join(' '));
+    assert.equal(r.json.error, 'usage', args.join(' '));
+  }
+  assert.equal(seen.length, 0);
+});
+
+test('객체에 원래 있는 이름(toString 등)은 명령이 아니다', async () => {
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    assert.equal((await run([name])).json.error, 'unknown_command');
+  }
+});
+
 test('모르는 명령은 쓸 수 있는 명령을 알려 준다', async () => {
   const r = await run(['open-study']);
   assert.equal(r.code, 1);
@@ -406,6 +505,16 @@ test('스킬마다 든 early.mjs · reference.md 는 같은 파일이다', async
     const b = await readFile(join(ROOT, 'skills', 'step', name), 'utf8');
     assert.equal(a, b, `${name} — tools/sync.mjs 를 돌린다`);
   }
+});
+
+test('판 번호는 네 곳이 같다', async () => {
+  const src = await readFile(SCRIPT, 'utf8');
+  const inScript = src.match(/const VERSION = '([^']+)'/)[1];
+  const read = async (...path) => JSON.parse(await readFile(join(ROOT, ...path), 'utf8'));
+  const plugin = (await read('.claude-plugin', 'plugin.json')).version;
+  const market = (await read('.claude-plugin', 'marketplace.json')).plugins[0].version;
+  const pkg = (await read('package.json')).version;
+  assert.deepEqual([plugin, market, pkg], [inScript, inScript, inScript]);
 });
 
 test('스크립트에 열기·크레딧·답 경로가 없다', async () => {

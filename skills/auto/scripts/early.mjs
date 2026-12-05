@@ -10,16 +10,20 @@
 //
 // 토큰은 ~/.config/early/credentials.json(나만 읽는 파일)에만 둔다. 어떤 출력에도 싣지 않는다.
 
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, extname, join, resolve, sep } from 'node:path';
 
 const VERSION = '0.1.0';
 const DEFAULT_BASE = 'https://early.polls.co.kr';
 const API = '/api/connect/v1';
 const DEFAULT_TOOL = 'AI 코딩 도구';
-const WAIT_SECONDS = 90; // login --wait 한 번이 기다리는 시간 — 도구의 명령 제한 시간(보통 2분)보다 짧게
+const WAIT_SECONDS = 50; // login --wait 한 번이 기다리는 시간 — 도구의 명령 제한 시간 안에 끝나게 짧게
+const REQUEST_MS = 30_000;
+const POLL_MS = 10_000; // 승인을 묻는 요청 하나
+const UPLOAD_MS = 100_000; // 이미지를 싣는 요청 — 도구가 명령을 끊기(보통 2분) 전에 답하게
+const STUDY_FILE_MAX = 1024 * 1024; // 미션 파일은 작다 — 엉뚱한 파일을 통째로 읽지 않게
 const IMAGE_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -31,19 +35,34 @@ const PROJECT_FIELDS = ['name', 'tagline', 'url', 'platform', 'category'];
 const SWITCHES = new Set(['wait', 'no-open', 'force']); // 값을 받지 않는 옵션
 const REPEATED = new Set(['image']); // 여러 번 줄 수 있는 옵션
 
+// 명령마다 받는 옵션 — 여기 없는 옵션은 거절한다(오타가 조용히 지나가지 않게)
 const COMMANDS = {
-  login: '연결을 시작한다(--tool <이름>). 승인 링크를 돌려준다. --wait 로 승인을 기다린다(--timeout <초>)',
-  logout: '이 컴퓨터에 둔 토큰을 지운다',
-  spec: '올릴 수 있는 것의 설명서(질문 유형·한도) — 실행할 때마다 읽는다',
-  me: '내 크레딧 잔액, 서비스 수와 한도',
-  projects: '내 서비스 목록(서비스마다 미션의 상태와 웹 주소)',
-  studies: '서비스의 미션 목록: --project <id>',
-  study: '미션 하나: --id <id>',
-  'create-project':
-    '서비스 올리기: --name --tagline --url --platform --category --image <파일>(여러 번)',
-  'update-project': '서비스 고치기(보낸 것만): --id <id> [--name …] [--image <파일> …]',
-  'create-study': "'쓰는 중' 미션 만들기: --project <id> --file <미션.json>",
-  'update-study': "'쓰는 중' 미션을 통째로 바꾸기: --id <id> --file <미션.json>",
+  login: {
+    options: ['tool', 'wait', 'timeout', 'no-open', 'force'],
+    help: '연결을 시작한다(--tool <이름>). 승인 링크를 돌려준다. --wait 로 승인을 기다린다(--timeout <초>)',
+  },
+  logout: { options: [], help: '이 컴퓨터에 둔 토큰을 지운다' },
+  spec: { options: [], help: '올릴 수 있는 것의 설명서(질문 유형·한도) — 실행할 때마다 읽는다' },
+  me: { options: [], help: '내 크레딧 잔액, 서비스 수와 한도' },
+  projects: { options: [], help: '내 서비스 목록(서비스마다 미션의 상태와 웹 주소)' },
+  studies: { options: ['project'], help: '서비스의 미션 목록: --project <id>' },
+  study: { options: ['id'], help: '미션 하나: --id <id>' },
+  'create-project': {
+    options: [...PROJECT_FIELDS, 'image'],
+    help: '서비스 올리기: --name --tagline --url --platform --category --image <파일>(여러 번)',
+  },
+  'update-project': {
+    options: ['id', ...PROJECT_FIELDS, 'image'],
+    help: '서비스 고치기(보낸 것만): --id <id> [--name …] [--image <파일> …]',
+  },
+  'create-study': {
+    options: ['project', 'file'],
+    help: "'쓰는 중' 미션 만들기: --project <id> --file <미션.json>",
+  },
+  'update-study': {
+    options: ['id', 'file'],
+    help: "'쓰는 중' 미션을 통째로 바꾸기: --id <id> --file <미션.json>",
+  },
 };
 
 class Fail extends Error {
@@ -62,19 +81,33 @@ function out(payload) {
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
+  if (typeof command !== 'string' || !Object.hasOwn(COMMANDS, command)) {
+    const usage = Object.fromEntries(Object.entries(COMMANDS).map(([name, c]) => [name, c.help]));
+    throw new Fail('unknown_command', { commands: Object.keys(COMMANDS), usage });
+  }
+  const allowed = new Set(COMMANDS[command].options);
   const opts = {};
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
     if (!arg.startsWith('--')) throw new Fail('usage', { hint: `알 수 없는 인자: ${arg}` });
-    const key = arg.slice(2);
-    if (SWITCHES.has(key)) {
-      opts[key] = true;
-      continue;
+    const eq = arg.indexOf('=');
+    const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    if (!allowed.has(key)) {
+      throw new Fail('usage', { hint: `${command} 에는 --${key} 옵션이 없어요`, options: [...allowed] });
     }
-    const value = rest[i + 1];
-    if (value === undefined) throw new Fail('usage', { hint: `--${key} 에 값이 없어요` });
-    i += 1;
+    let value;
+    if (SWITCHES.has(key)) {
+      if (eq !== -1) throw new Fail('usage', { hint: `--${key} 는 값을 받지 않아요` });
+      value = true;
+    } else if (eq !== -1) {
+      value = arg.slice(eq + 1);
+    } else {
+      value = rest[i + 1];
+      if (value === undefined) throw new Fail('usage', { hint: `--${key} 에 값이 없어요` });
+      i += 1;
+    }
     if (REPEATED.has(key)) (opts[key] ??= []).push(value);
+    else if (Object.hasOwn(opts, key)) throw new Fail('usage', { hint: `--${key} 를 두 번 줬어요` });
     else opts[key] = value;
   }
   return { command, opts };
@@ -107,32 +140,49 @@ function baseUrl() {
 }
 
 function configDir() {
-  if (process.env.EARLY_CONFIG_DIR) return process.env.EARLY_CONFIG_DIR;
+  if (process.env.EARLY_CONFIG_DIR) return resolve(process.env.EARLY_CONFIG_DIR);
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'early');
 }
 
 async function readStore(name) {
+  let text;
   try {
-    const parsed = JSON.parse(await readFile(join(configDir(), name), 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    text = await readFile(join(configDir(), name), 'utf8');
   } catch {
-    return {};
+    return {}; // 아직 없다
   }
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    /* 아래에서 알린다 */
+  }
+  // 깨진 파일을 빈 것으로 읽고 덮어쓰면 다른 주소의 토큰까지 사라진다
+  throw new Fail('store_invalid', { hint: `${join(configDir(), name)} 파일이 깨졌어요. 지우고 login 으로 다시 연결해 주세요` });
 }
 
 async function writeStore(name, value) {
   const dir = configDir();
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700).catch(() => {});
-  const file = join(dir, name);
-  await writeFile(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600).catch(() => {}); // 이미 있던 파일이면 권한이 그대로라서
+  const made = await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (made) {
+    await chmod(dir, 0o700).catch(() => {}); // 우리가 만든 폴더만 — 이미 있던 폴더의 권한은 건드리지 않는다
+  }
+  // 누가 이 폴더를 저장소 안에 두더라도 토큰이 커밋되지 않게
+  await writeFile(join(dir, '.gitignore'), '*\n', { flag: 'wx', mode: 0o600 }).catch(() => {});
+  // 새 파일에 다 쓴 뒤 바꿔 넣는다 — 느슨한 권한의 옛 파일에 토큰을 쓰거나, 반쯤 쓴 파일을 읽히지 않게
+  const temp = join(dir, `.${name}.${process.pid}.tmp`);
+  await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  await rename(temp, join(dir, name));
 }
 
 async function setEntry(name, base, entry) {
   const store = await readStore(name);
-  if (entry === null) delete store[base];
-  else store[base] = entry;
+  if (entry === null) {
+    if (!Object.hasOwn(store, base)) return;
+    delete store[base];
+  } else {
+    store[base] = entry;
+  }
   await writeStore(name, store);
 }
 
@@ -146,7 +196,7 @@ async function currentToken(base) {
 
 // ---- 요청 ----
 
-async function request(base, method, path, { token, json, form, timeoutMs = 30_000 } = {}) {
+async function request(base, method, path, { token, json, form, timeoutMs = REQUEST_MS } = {}) {
   const headers = { accept: 'application/json', 'user-agent': `early-plugin/${VERSION}` };
   if (token) headers.authorization = `Bearer ${token}`;
   let body;
@@ -157,35 +207,59 @@ async function request(base, method, path, { token, json, form, timeoutMs = 30_0
     body = form; // content-type 과 boundary 는 fetch 가 붙인다
   }
   let res;
+  let text;
   try {
     res = await fetch(`${base}${API}${path}`, {
       method,
       headers,
       body,
-      redirect: 'error', // 다른 곳으로 넘기는 답을 따라가지 않는다 — 토큰이 따라 나간다
+      redirect: 'manual', // 다른 곳으로 넘기는 답을 따라가지 않는다 — 토큰이 따라 나간다
       signal: AbortSignal.timeout(timeoutMs),
     });
+    text = await res.text();
   } catch (e) {
-    throw new Fail('network', { hint: `early에 닿지 못했어요(${base})`, message: String(e?.cause?.code || e?.name || e) });
+    throw new Fail('network', { hint: `early에 닿지 못했어요(${base})`, message: String(e?.cause?.code || e?.name || 'error') });
   }
-  const text = await res.text();
+  const { status } = res;
+  if (status >= 300 && status < 400) {
+    throw new Fail('redirect_refused', { status, hint: 'early가 다른 주소로 넘기려 했어요. EARLY_BASE_URL 을 확인해 주세요' });
+  }
   let data;
   try {
     data = JSON.parse(text);
   } catch {
-    // 막는 화면(HTML) 같은 것 — 내용은 싣지 않는다
-    throw new Fail('unexpected_response', { status: res.status, hint: 'early가 JSON 이 아닌 답을 줬어요. 잠시 뒤 다시 해 보세요' });
+    // 막는 화면(HTML) 같은 것 — 받은 내용은 싣지 않는다
+    if (status === 429) throw rateLimited(status);
+    if (status === 413) throw new Fail('too_large', { status, hint: '보낸 것이 너무 커요. 이미지의 크기를 줄여 주세요' });
+    if (status === 403) throw new Fail('blocked', { status, hint: 'early 앞의 보호 장치가 요청을 막았어요. 다시 해도 같으면 early에 알려 주세요' });
+    throw new Fail('unexpected_response', { status, hint: 'early가 JSON 이 아닌 답을 줬어요. 잠시 뒤 다시 해 보세요' });
   }
-  return { status: res.status, data };
+  return { status, data };
+}
+
+function rateLimited(status) {
+  return new Fail('rate_limited', { status, hint: '잠시(1분쯤) 뒤에 다시 해 주세요' });
+}
+
+/** 모양 오류(FastAPI 의 422 목록)에서 어디가·무엇이 틀렸는지만 남긴다.
+ * 서버는 받은 본문을 `input` 으로 되돌려 준다 — 그대로 싣으면 보낸 내용이 대화에 지나간다. */
+function shapeErrors(detail) {
+  if (!Array.isArray(detail)) return undefined;
+  return detail.slice(0, 20).map((item) => ({
+    loc: Array.isArray(item?.loc) ? item.loc.filter((part) => ['string', 'number'].includes(typeof part)) : [],
+    type: typeof item?.type === 'string' ? item.type : 'invalid',
+    msg: typeof item?.msg === 'string' ? item.msg.slice(0, 200) : '',
+  }));
 }
 
 /** 4xx·5xx 를 실패로 바꾼다. 서버의 코드 문자열(detail)은 그대로 돌려준다 — 읽고 고칠 수 있게. */
 function failFrom(status, data) {
   const detail = data && typeof data === 'object' ? data.detail : undefined;
-  if (status === 429) return new Fail('rate_limited', { status, hint: '잠시(1분쯤) 뒤에 다시 해 주세요' });
+  if (status === 429) return rateLimited(status);
   if (status >= 500) return new Fail('server_error', { status });
-  if (typeof detail === 'string') return new Fail(detail, { status });
-  return new Fail('invalid_request', { status, detail });
+  if (status === 404) return new Fail('not_found', { status, hint: '그 번호의 내 서비스·미션이 없어요' });
+  if (typeof detail === 'string' && /^[a-z0-9_]+(:[0-9]+)?$/.test(detail)) return new Fail(detail, { status });
+  return new Fail('invalid_request', { status, detail: shapeErrors(detail) });
 }
 
 /** 토큰으로 부른다. 끊긴 연결(401)이면 이 컴퓨터의 토큰을 지운다. */
@@ -208,6 +282,24 @@ async function api(method, path, body = {}) {
 
 // ---- 연결 ----
 
+/** 서버가 준 승인 링크가 같은 사이트의 승인 화면일 때만 쓴다.
+ * 다른 사이트의 링크를 보여 주면, 남이 시작한 연결을 사용자가 승인하게 만들 수 있다. */
+function approvalUrl(base, raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    url = null;
+  }
+  if (!url || url.origin !== base || url.pathname !== '/connect') {
+    throw new Fail('verify_url_invalid', {
+      hint: 'early가 준 승인 링크가 이 주소의 것이 아니에요. EARLY_BASE_URL 이 early의 주소와 같은지 확인해 주세요',
+    });
+  }
+  return url.href;
+}
+
+/** 브라우저를 열어 본다. 열렸는지는 알 수 없다 — 링크는 언제나 사용자에게 보여 준다. */
 function openInBrowser(url) {
   if (process.env.EARLY_NO_OPEN) return false;
   let command;
@@ -225,10 +317,10 @@ function openInBrowser(url) {
   }
 }
 
-function waitingView(pending, extra = {}) {
+function waitingView(base, pending, extra = {}) {
   return {
-    verify_url: pending.verify_url,
-    user_code: pending.user_code,
+    verify_url: approvalUrl(base, pending.verify_url),
+    user_code: String(pending.user_code),
     expires_in: Math.max(0, Math.round((pending.expires_at - Date.now()) / 1000)),
     ...extra,
   };
@@ -250,28 +342,28 @@ async function loginStart(opts) {
     const tool = (opts.tool || process.env.EARLY_TOOL_NAME || DEFAULT_TOOL).trim();
     const { status, data } = await request(base, 'POST', '/links', { json: { tool_name: tool } });
     if (status >= 400) throw failFrom(status, data);
+    const usable =
+      typeof data.device_code === 'string' &&
+      typeof data.user_code === 'string' &&
+      Number.isFinite(data.expires_in) &&
+      data.expires_in > 0;
+    if (!usable) throw new Fail('unexpected_response', { status });
+    approvalUrl(base, data.verify_url); // 쓸 수 없는 링크면 기다릴 것도 남기지 않는다
     pending = {
       device_code: data.device_code,
       user_code: data.user_code,
       verify_url: data.verify_url,
       expires_at: Date.now() + data.expires_in * 1000,
-      interval: data.interval,
+      interval: Number.isFinite(data.interval) ? data.interval : 3,
     };
     await setEntry('pending.json', base, pending);
   }
-  // 서버가 준 링크가 같은 사이트의 것일 때만 브라우저를 연다
-  let sameSite = false;
-  try {
-    sameSite = new URL(pending.verify_url).origin === base;
-  } catch {
-    /* 열지 않는다 */
-  }
-  const opened = sameSite && !opts['no-open'] ? openInBrowser(pending.verify_url) : false;
-  return waitingView(pending, {
-    status: 'waiting_for_approval',
-    browser_opened: opened,
+  const view = waitingView(base, pending, { status: 'waiting_for_approval' });
+  return {
+    ...view,
+    browser_open_attempted: opts['no-open'] ? false : openInBrowser(view.verify_url),
     next: '사용자에게 링크와 코드를 보여 준 뒤 login --wait 를 부른다',
-  });
+  };
 }
 
 async function loginWait(opts) {
@@ -281,22 +373,23 @@ async function loginWait(opts) {
   const seconds = opts.timeout === undefined ? WAIT_SECONDS : Number(opts.timeout);
   if (!Number.isFinite(seconds) || seconds < 0) throw new Fail('usage', { hint: '--timeout 에 초를 주세요' });
   const until = Math.min(Date.now() + seconds * 1000, pending.expires_at);
-  const pause = Math.max(0, Number(pending.interval) || 0) * 1000;
+  const pause = Math.min(Math.max(1, Number(pending.interval) || 0), 30) * 1000; // 서버가 0을 줘도 쉬지 않고 묻지 않는다
   for (;;) {
     const { status, data } = await request(base, 'POST', '/links/token', {
       json: { device_code: pending.device_code },
+      timeoutMs: POLL_MS,
     });
     if (status === 410) {
       await setEntry('pending.json', base, null);
       throw new Fail('link_expired', { status, hint: '승인 시간이 지났어요. login 으로 다시 시작해 주세요' });
     }
     if (status >= 400) throw failFrom(status, data);
-    if (data.status === 'approved' && typeof data.token === 'string') {
+    if (data.status === 'approved' && typeof data.token === 'string' && data.token) {
       await setEntry('credentials.json', base, { token: data.token, saved_at: new Date().toISOString() });
       await setEntry('pending.json', base, null);
       return { status: 'connected' };
     }
-    if (Date.now() + pause >= until) return waitingView(pending, { status: 'pending' });
+    if (Date.now() + pause >= until) return waitingView(base, pending, { status: 'pending' });
     await new Promise((done) => setTimeout(done, pause));
   }
 }
@@ -327,32 +420,53 @@ async function imagePart(path) {
   return { name: basename(full), blob: new Blob([await readFile(full)], { type }) };
 }
 
-async function projectForm(opts) {
+async function projectForm(opts, { mustChange = false } = {}) {
   const parts = await Promise.all((opts.image ?? []).map(imagePart)); // 서버를 부르기 전에 파일부터 본다
   const form = new FormData();
+  let sent = parts.length;
   for (const field of PROJECT_FIELDS) {
-    if (opts[field] !== undefined) form.append(field, opts[field]);
+    if (opts[field] !== undefined) {
+      form.append(field, opts[field]);
+      sent += 1;
+    }
   }
+  if (mustChange && sent === 0) throw new Fail('usage', { hint: '바꿀 것을 하나 이상 주세요' });
   for (const part of parts) form.append('files', part.blob, part.name);
   return form;
 }
 
+async function insideConfigDir(full) {
+  const real = (path) => realpath(path).catch(() => path);
+  const [file, dir] = await Promise.all([real(full), real(configDir())]);
+  return file === dir || file.startsWith(dir + sep);
+}
+
+/** 미션 파일을 읽는다. 미션 모양이 아닌 JSON 은 보내지 않는다 — 토큰 파일이나 키 파일이 잘못 넘어와도 early로 가지 않게. */
 async function studyBody(opts) {
   if (!opts.file) throw new Fail('usage', { hint: '--file <미션.json> 을 주세요' });
-  let text;
+  const full = resolve(opts.file);
+  const wrong = () =>
+    new Fail('study_file_invalid', { path: opts.file, hint: '미션 파일이 아니에요. task_text 와 questions 가 든 JSON 파일을 주세요' });
+  if (await insideConfigDir(full)) throw wrong();
+  let info;
   try {
-    text = await readFile(resolve(opts.file), 'utf8');
+    info = await stat(full);
   } catch {
     throw new Fail('file_not_found', { path: opts.file });
   }
+  if (!info.isFile()) throw new Fail('file_not_found', { path: opts.file });
+  if (info.size > STUDY_FILE_MAX) throw wrong();
+  let body;
   try {
-    return JSON.parse(text);
+    body = JSON.parse(await readFile(full, 'utf8'));
   } catch {
     throw new Fail('json_invalid', { path: opts.file, hint: '미션 파일이 JSON 이 아니에요' });
   }
+  const shaped =
+    body && typeof body === 'object' && !Array.isArray(body) && typeof body.task_text === 'string' && Array.isArray(body.questions);
+  if (!shaped) throw wrong();
+  return body;
 }
-
-const UPLOAD_MS = 120_000; // 이미지를 싣는 요청은 넉넉히
 
 const HANDLERS = {
   login: (opts) => (opts.wait ? loginWait(opts) : loginStart(opts)),
@@ -368,24 +482,37 @@ const HANDLERS = {
   study: (opts) => api('GET', `/studies/${idOf(opts, 'id')}`),
   'create-project': async (opts) =>
     api('POST', '/projects', { form: await projectForm(opts), timeoutMs: UPLOAD_MS }),
-  'update-project': async (opts) =>
-    api('PATCH', `/projects/${idOf(opts, 'id')}`, { form: await projectForm(opts), timeoutMs: UPLOAD_MS }),
-  'create-study': async (opts) =>
-    api('POST', `/projects/${idOf(opts, 'project')}/studies`, { json: await studyBody(opts) }),
-  'update-study': async (opts) => api('PUT', `/studies/${idOf(opts, 'id')}`, { json: await studyBody(opts) }),
+  'update-project': async (opts) => {
+    const id = idOf(opts, 'id');
+    return api('PATCH', `/projects/${id}`, { form: await projectForm(opts, { mustChange: true }), timeoutMs: UPLOAD_MS });
+  },
+  'create-study': async (opts) => {
+    const id = idOf(opts, 'project');
+    return api('POST', `/projects/${id}/studies`, { json: await studyBody(opts) });
+  },
+  'update-study': async (opts) => {
+    const id = idOf(opts, 'id');
+    return api('PUT', `/studies/${id}`, { json: await studyBody(opts) });
+  },
 };
 
 async function main() {
   const { command, opts } = parseArgs(process.argv.slice(2));
-  const handler = HANDLERS[command];
-  if (!handler) {
-    throw new Fail('unknown_command', { commands: Object.keys(COMMANDS), usage: COMMANDS });
-  }
-  out({ ok: true, data: await handler(opts) });
+  out({ ok: true, data: await HANDLERS[command](opts) });
 }
 
 main().catch((e) => {
-  if (e instanceof Fail) out({ ok: false, error: e.error, ...e.extra });
-  else out({ ok: false, error: 'unexpected', message: String(e?.message || e) });
+  if (e instanceof Fail) {
+    out({ ok: false, error: e.error, ...e.extra });
+  } else if (['EPERM', 'EACCES', 'EROFS'].includes(e?.code)) {
+    // 샌드박스 안에서 돌면 홈 폴더에 쓰지 못한다 — 폴더를 저장소 안으로 옮기는 것은 답이 아니다
+    out({
+      ok: false,
+      error: 'store_unwritable',
+      hint: `${configDir()} 에 쓸 수 없어요. 이 명령을 샌드박스 밖에서 실행하게 해 주세요(토큰 폴더를 저장소 안으로 옮기지 않는다)`,
+    });
+  } else {
+    out({ ok: false, error: 'unexpected', message: String(e?.code || e?.name || 'error') });
+  }
   process.exitCode = 1;
 });
