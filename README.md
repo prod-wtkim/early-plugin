@@ -23,7 +23,20 @@ codex plugin marketplace add prod-wtkim/early-plugin
 codex plugin add early@early-polls
 ```
 
-설치한 뒤 "early에 올려줘"(알아서) 또는 "early에 같이 올리자"(이야기하며)라고 말하면 돼요.
+설치한 뒤 "early에 올려줘"(알아서) 또는 "early에 하나씩 물어보면서 올려줘"(이야기하며)라고 말하면 돼요.
+Codex가 네트워크와 홈 폴더(`~/.config/early`)에 쓰는 것을 허락할지 물으면 허락해 주세요 — early에 연결하고 토큰을 내 컴퓨터에 두는 데 필요해요.
+
+## 업데이트
+
+새 버전이 나오면 플러그인을 쓸 때 끝에 한 줄로 알려 줘요.
+
+| 도구 | 업데이트 |
+|---|---|
+| Claude Code | `/plugin marketplace update early-polls` → `/plugin update early@early-polls` → `/reload-plugins` |
+| Codex | `codex plugin marketplace upgrade early-polls` → `codex plugin add early@early-polls` |
+
+Claude Code에서 저절로 받으려면 `/plugin` → Marketplaces → `early-polls` → auto-update를 켜요(직접 추가한 마켓플레이스는 꺼진 채로 시작해요).
+바뀐 것은 [CHANGELOG.md](CHANGELOG.md)에 있어요.
 
 ## 쓰기
 
@@ -50,6 +63,7 @@ codex plugin add early@early-polls
 ## 내 컴퓨터에 남는 것, early로 가는 것
 
 - 연결 토큰은 `~/.config/early/credentials.json`(`XDG_CONFIG_HOME`이 있으면 그 아래. macOS·Linux에서는 나만 읽는 권한)에만 둬요. 도구와의 대화에는 지나가지 않아요. 지우려면 도구에 "early 로그아웃해 줘"라고 하면 돼요.
+- 새 버전이 나왔는지는 하루에 한 번 GitHub(이 저장소)에서 판 번호만 읽어 알아봐요. 아무것도 보내지 않아요. 끄려면 환경변수 `EARLY_NO_UPDATE_CHECK=1`.
 - early로 가는 것은 **올린 서비스 정보·이미지·미션**뿐이에요. 저장소의 코드나 `.env` 같은 비밀 값은 보내지 않아요.
 - 도구가 저장소를 읽으며 그 내용을 AI에 보내는 것은 쓰는 도구와 그 제공자의 일이에요 — early는 받지 않아요.
 
@@ -71,6 +85,7 @@ claude --plugin-dir .              # 설치하지 않고 써 보기
 ```
 
 `EARLY_BASE_URL`로 다른 주소(로컬·스테이징)를 가리킬 수 있어요. 토큰은 주소별로 따로 둬요.
+`main`에는 배포된 것만 두고 다음 판은 `next`에서 만들어요 — 가지·판 번호·내는 순서는 [RELEASING.md](RELEASING.md).
 
 ## 라이선스
 

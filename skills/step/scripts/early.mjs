@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, extname, join, resolve, sep } from 'node:path';
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const DEFAULT_BASE = 'https://early.polls.co.kr';
 const API = '/api/connect/v1';
 const DEFAULT_TOOL = 'AI 코딩 도구';
@@ -23,6 +23,14 @@ const WAIT_SECONDS = 50; // login --wait 한 번이 기다리는 시간 — 도�
 const REQUEST_MS = 30_000;
 const POLL_MS = 10_000; // 승인을 묻는 요청 하나
 const UPLOAD_MS = 100_000; // 이미지를 싣는 요청 — 도구가 명령을 끊기(보통 2분) 전에 답하게
+// 새 판 알림 — 배포된 판은 저장소 기본 가지의 매니페스트에 적힌 것이다. 하루에 한 번만 묻고, 아무것도 보내지 않는다.
+const RELEASE_URL = 'https://raw.githubusercontent.com/prod-wtkim/early-plugin/main/.claude-plugin/plugin.json';
+const RELEASE_CHECK_MS = 24 * 60 * 60 * 1000;
+const RELEASE_MS = 3_000;
+const UPDATE_HOW = {
+  claude_code: '`/plugin marketplace update early-polls` 뒤 `/plugin update early@early-polls` (터미널에서는 `claude plugin update early@early-polls`), 그다음 `/reload-plugins`',
+  codex: '`codex plugin marketplace upgrade early-polls` 뒤 `codex plugin add early@early-polls`',
+};
 const STUDY_FILE_MAX = 1024 * 1024; // 미션 파일은 작다 — 엉뚱한 파일을 통째로 읽지 않게
 const IMAGE_TYPES = {
   '.png': 'image/png',
@@ -123,6 +131,12 @@ function idOf(opts, key) {
 
 // ---- 주소와 저장 ----
 
+/** https 이거나, 내 컴퓨터를 가리키는 http 인가 */
+function safeScheme(url) {
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  return url.protocol === 'https:' || (url.protocol === 'http:' && local);
+}
+
 function baseUrl() {
   const raw = process.env.EARLY_BASE_URL || DEFAULT_BASE;
   let url;
@@ -131,9 +145,8 @@ function baseUrl() {
   } catch {
     throw new Fail('base_url_invalid', { hint: 'EARLY_BASE_URL 을 확인해 주세요' });
   }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   // 토큰이 평문으로 나가지 않게 — http 는 내 컴퓨터일 때만
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+  if (!safeScheme(url)) {
     throw new Fail('base_url_invalid', { hint: 'https 주소만 쓸 수 있어요(내 컴퓨터는 http 도 돼요)' });
   }
   return url.origin;
@@ -278,6 +291,49 @@ async function api(method, path, body = {}) {
   }
   if (status >= 400) throw failFrom(status, data);
   return data;
+}
+
+// ---- 새 판 알림 ----
+
+const VERSION_SHAPE = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/;
+
+function newer(latest, current) {
+  const a = VERSION_SHAPE.exec(latest);
+  const b = VERSION_SHAPE.exec(current);
+  if (!a || !b) return false;
+  for (let i = 1; i <= 3; i += 1) {
+    if (Number(a[i]) !== Number(b[i])) return Number(a[i]) > Number(b[i]);
+  }
+  return false;
+}
+
+async function latestRelease() {
+  const url = new URL(process.env.EARLY_RELEASE_URL || RELEASE_URL);
+  if (!safeScheme(url)) return null;
+  // 토큰도, 이 컴퓨터를 가리키는 값도 싣지 않는다
+  const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(RELEASE_MS) });
+  if (!res.ok) return null;
+  const version = JSON.parse((await res.text()).slice(0, 20_000))?.version;
+  return typeof version === 'string' && VERSION_SHAPE.test(version) ? version : null;
+}
+
+/** 배포된 판이 내 것보다 새로우면 알릴 것을 돌려준다. 무엇이 잘못돼도 조용히 넘어간다 — 하던 일을 막지 않는다. */
+async function updateNotice() {
+  if (process.env.EARLY_NO_UPDATE_CHECK) return null;
+  try {
+    const kept = await readStore('update.json').catch(() => ({}));
+    let { latest } = kept;
+    const fresh = Number.isFinite(kept.checked_at) && Math.abs(Date.now() - kept.checked_at) < RELEASE_CHECK_MS;
+    if (!fresh) {
+      latest = await latestRelease().catch(() => null);
+      // 알아내지 못한 날도 적어 둔다 — 실행할 때마다 다시 묻지 않게
+      await writeStore('update.json', { checked_at: Date.now(), latest }).catch(() => {});
+    }
+    if (typeof latest !== 'string' || !newer(latest, VERSION)) return null;
+    return { current: VERSION, latest, how: UPDATE_HOW, changes: 'https://github.com/prod-wtkim/early-plugin/blob/main/CHANGELOG.md' };
+  } catch {
+    return null;
+  }
 }
 
 // ---- 연결 ----
@@ -498,7 +554,10 @@ const HANDLERS = {
 
 async function main() {
   const { command, opts } = parseArgs(process.argv.slice(2));
-  out({ ok: true, data: await HANDLERS[command](opts) });
+  const data = await HANDLERS[command](opts);
+  // 설명서는 실행할 때마다 읽는다 — 그때 새 판이 나왔는지도 함께 알린다
+  const update = command === 'spec' ? await updateNotice() : null;
+  out(update ? { ok: true, data, update } : { ok: true, data });
 }
 
 main().catch((e) => {

@@ -48,6 +48,10 @@ async function handle(req, res) {
   const p = `${req.method} ${req.url}`;
 
   if (p === 'GET /api/connect/v1/spec') return reply(res, 200, { version: 1, question_kinds: [] });
+  if (p === 'GET /release.json') {
+    if (state.releaseStatus) return reply(res, state.releaseStatus, '<html>오류</html>');
+    return reply(res, 200, state.release);
+  }
   if (p === 'POST /api/connect/v1/links') {
     if (state.linkStatus) return reply(res, state.linkStatus, { detail: state.linkDetail });
     return reply(res, 201, {
@@ -101,6 +105,7 @@ function run(args, env = {}) {
         EARLY_BASE_URL: base,
         EARLY_CONFIG_DIR: dir,
         EARLY_NO_OPEN: '1', // 테스트가 브라우저를 열지 않게
+        EARLY_NO_UPDATE_CHECK: '1', // 테스트가 GitHub 에 묻지 않게 — 새 판 알림의 테스트만 켠다
         ...env,
       },
     });
@@ -146,6 +151,7 @@ beforeEach(async () => {
   state = {
     polls: 0, approveAfter: 1, expired: false, html: 0, redirect: false, echo: false, projectError: null,
     linkStatus: 0, linkDetail: '', verifyUrl: null, interval: 1,
+    release: { name: 'early', version: '9.9.9' }, releaseStatus: 0,
   };
   dir = join(await mkdtemp(join(tmpdir(), 'early-cfg-')), 'early');
   work = await mkdtemp(join(tmpdir(), 'early-work-'));
@@ -253,6 +259,83 @@ test('spec 은 토큰 없이 읽는다', async () => {
   const r = await run(['spec']);
   assert.equal(r.json.data.version, 1);
   assert.equal(seen[0].auth, null);
+});
+
+// ---- 새 판 알림 ----
+
+const checking = () => ({ EARLY_NO_UPDATE_CHECK: '', EARLY_RELEASE_URL: `${base}/release.json` });
+const releaseCalls = () => seen.filter((r) => r.path === '/release.json');
+const versionInScript = async () => (await readFile(SCRIPT, 'utf8')).match(/const VERSION = '([^']+)'/)[1];
+
+test('spec 은 새 판이 나와 있으면 update 로 알린다 — 설명서는 그대로', async () => {
+  await saveToken();
+  const r = await run(['spec'], checking());
+  assert.equal(r.code, 0);
+  assert.equal(r.json.data.version, 1);
+  assert.equal(r.json.update.latest, '9.9.9');
+  assert.equal(r.json.update.current, await versionInScript());
+  assert.match(r.json.update.how.claude_code, /early@early-polls/);
+  assert.match(r.json.update.how.codex, /early-polls/);
+  // 판을 묻는 요청에는 토큰을 싣지 않는다
+  assert.equal(releaseCalls().length, 1);
+  assert.equal(releaseCalls()[0].auth, null);
+});
+
+test('같은 판이거나 내 것이 더 새로우면(다음 판을 만드는 중) 알리지 않는다', async () => {
+  for (const version of [await versionInScript(), '0.0.9']) {
+    state.release = { version };
+    const r = await run(['spec'], checking());
+    assert.equal(r.code, 0);
+    assert.equal('update' in r.json, false, version);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('하루에 한 번만 묻는다 — 그사이에는 적어 둔 것으로 알린다', async () => {
+  const first = await run(['spec'], checking());
+  const second = await run(['spec'], checking());
+  assert.equal(first.json.update.latest, '9.9.9');
+  assert.equal(second.json.update.latest, '9.9.9');
+  assert.equal(releaseCalls().length, 1);
+});
+
+test('판을 알 수 없으면 조용히 넘어간다 — 하던 일을 막지 않는다', async () => {
+  const cases = [
+    () => (state.releaseStatus = 500),
+    () => (state.release = { version: '<script>alert(1)</script>' }),
+    () => (state.release = { version: '1.2' }),
+    () => (state.release = ['9.9.9']),
+  ];
+  for (const set of cases) {
+    state.releaseStatus = 0;
+    set();
+    const r = await run(['spec'], checking());
+    assert.equal(r.code, 0);
+    assert.equal(r.json.data.version, 1);
+    assert.equal('update' in r.json, false);
+    assert.equal(r.stdout.includes('script'), false);
+    await rm(dir, { recursive: true, force: true });
+  }
+  // 닿지 못하는 주소
+  const r = await run(['spec'], { EARLY_NO_UPDATE_CHECK: '', EARLY_RELEASE_URL: 'http://127.0.0.1:9/release.json' });
+  assert.equal(r.code, 0);
+  assert.equal('update' in r.json, false);
+});
+
+test('EARLY_NO_UPDATE_CHECK 를 주면 묻지 않고, spec 말고는 묻지 않는다', async () => {
+  await saveToken();
+  const off = await run(['spec'], { ...checking(), EARLY_NO_UPDATE_CHECK: '1' });
+  assert.equal('update' in off.json, false);
+  const me = await run(['me'], checking());
+  assert.equal(me.code, 0);
+  assert.equal('update' in me.json, false);
+  assert.equal(releaseCalls().length, 0);
+});
+
+test('판을 묻는 주소는 https 여야 한다(내 컴퓨터만 http)', async () => {
+  const r = await run(['spec'], { EARLY_NO_UPDATE_CHECK: '', EARLY_RELEASE_URL: 'http://example.com/release.json' });
+  assert.equal(r.code, 0);
+  assert.equal('update' in r.json, false);
 });
 
 test('me 는 Bearer 로 부른다', async () => {
