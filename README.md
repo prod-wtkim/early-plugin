@@ -32,8 +32,8 @@ Codex가 네트워크와 홈 폴더(`~/.config/early`)에 쓰는 것을 허락�
 
 | 도구 | 업데이트 |
 |---|---|
-| Claude Code | `/plugin marketplace update early-polls` → `/plugin update early@early-polls` → `/reload-plugins` |
-| Codex | `codex plugin marketplace upgrade early-polls` → `codex plugin add early@early-polls` |
+| Claude Code | 터미널에서 `claude plugin update early@early-polls` → Claude Code를 다시 시작(또는 `/reload-plugins`) |
+| Codex | 터미널에서 `codex plugin marketplace upgrade early-polls` |
 
 Claude Code에서 저절로 받으려면 `/plugin` → Marketplaces → `early-polls` → auto-update를 켜요(직접 추가한 마켓플레이스는 꺼진 채로 시작해요).
 바뀐 것은 [CHANGELOG.md](CHANGELOG.md)에 있어요.

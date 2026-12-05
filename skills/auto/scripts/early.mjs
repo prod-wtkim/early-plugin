@@ -28,8 +28,8 @@ const RELEASE_URL = 'https://raw.githubusercontent.com/prod-wtkim/early-plugin/m
 const RELEASE_CHECK_MS = 24 * 60 * 60 * 1000;
 const RELEASE_MS = 3_000;
 const UPDATE_HOW = {
-  claude_code: '`/plugin marketplace update early-polls` 뒤 `/plugin update early@early-polls` (터미널에서는 `claude plugin update early@early-polls`), 그다음 `/reload-plugins`',
-  codex: '`codex plugin marketplace upgrade early-polls` 뒤 `codex plugin add early@early-polls`',
+  claude_code: '터미널에서 `claude plugin update early@early-polls` 를 실행하고 Claude Code 를 다시 시작(또는 `/reload-plugins`)',
+  codex: '터미널에서 `codex plugin marketplace upgrade early-polls`',
 };
 const STUDY_FILE_MAX = 1024 * 1024; // 미션 파일은 작다 — 엉뚱한 파일을 통째로 읽지 않게
 const IMAGE_TYPES = {
