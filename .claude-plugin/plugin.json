@@ -6,6 +6,13 @@
     "name": "early"
   },
   "homepage": "https://early.polls.co.kr",
+  "repository": "https://github.com/prod-wtkim/early-plugin",
   "license": "MIT",
-  "keywords": ["early", "launch", "feedback", "user-testing", "survey"]
+  "keywords": [
+    "early",
+    "launch",
+    "feedback",
+    "user-testing",
+    "survey"
+  ]
 }

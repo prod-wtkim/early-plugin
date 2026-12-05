@@ -10,18 +10,16 @@
 ## 설치 — Claude Code
 
 ```
-/plugin marketplace add OWNER/early-plugin
+/plugin marketplace add prod-wtkim/early-plugin
 /plugin install early@early-polls
 ```
-
-<!-- TODO: 저장소를 공개한 뒤 OWNER 를 실제 주인으로 바꾼다 -->
 
 Node 18 이상이 필요해요(`node --version`).
 
 ## 설치 — Codex
 
 ```
-codex plugin marketplace add OWNER/early-plugin
+codex plugin marketplace add prod-wtkim/early-plugin
 codex plugin add early@early-polls
 ```
 
