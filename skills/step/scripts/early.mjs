@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, extname, join, resolve, sep } from 'node:path';
 
-const VERSION = '0.1.1';
+const VERSION = '0.1.2';
 const DEFAULT_BASE = 'https://early.polls.co.kr';
 const API = '/api/connect/v1';
 const DEFAULT_TOOL = 'AI 코딩 도구';

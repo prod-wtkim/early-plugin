@@ -89,4 +89,4 @@ claude --plugin-dir .              # 설치하지 않고 써 보기
 
 ## 라이선스
 
-MIT
+MIT. 다만 early의 이름과 로고(`.claude-plugin/icon.png`, `assets/icon.svg`)는 이 플러그인을 알아보게 하려고 넣은 것이고, 라이선스가 쓰게 해 주는 대상이 아니에요.

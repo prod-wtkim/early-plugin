@@ -1,6 +1,6 @@
 {
   "name": "early-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "AI 코딩 도구에서 early(early.polls.co.kr)에 내 서비스와 미션을 올리는 플러그인",
   "license": "MIT",
