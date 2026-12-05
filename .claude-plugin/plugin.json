@@ -1,0 +1,11 @@
+{
+  "name": "early",
+  "description": "만든 서비스를 early(early.polls.co.kr)에 올리고, 먼저 써 볼 사람들에게 맡길 미션을 만들어요. /early:auto 는 알아서, /early:step 은 이야기하며.",
+  "version": "0.1.0",
+  "author": {
+    "name": "early"
+  },
+  "homepage": "https://early.polls.co.kr",
+  "license": "MIT",
+  "keywords": ["early", "launch", "feedback", "user-testing", "survey"]
+}

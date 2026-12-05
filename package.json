@@ -1,0 +1,13 @@
+{
+  "name": "early-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI 코딩 도구에서 early(early.polls.co.kr)에 내 서비스와 미션을 올리는 플러그인",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "test": "node --test tests/early.test.mjs",
+    "sync": "node tools/sync.mjs"
+  }
+}
